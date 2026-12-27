@@ -513,6 +513,22 @@ PR, including PRs written with other coding agents, add the
 [evidence workflow](https://github.com/shakacode/shaka/blob/main/skills/shaka/config/shaka-evidence.yml)
 and require the `shaka/evidence` status it sets on each PR's newest commit.
 
+Run `shaka doctor` to check the default branch or `shaka doctor --base release`
+to check `release`. **Evidence coverage** reports the registered workflow and
+the branch rule separately. An active workflow with an optional status lets
+people merge without waiting. If either read is unknown, check access before
+changing settings. Registration alone cannot confirm a run or its pinned version.
+
+If the status reports **Malformed description**, save the original body first.
+Remove only delimiters you added by hand, keeping the author’s text. For a
+damaged Shaka description, restore the last intact region from edit history,
+including usage records and archive references. Keep later edits outside it.
+Use the full workflow for WIP Details and Shaka settings changes. For other
+PRs, follow [the polish instructions](#when-the-status-fails).
+Shaka recognizes the verification line in current and older descriptions.
+For a WIP from before verification lines, ask the owning task to refresh the
+description with its usage records. Formatting cannot prove authorship.
+
 Any one of these conditions can make the status pass.
 
 - The newest counted checkpoint covers the commit and is `ready` or `opted_out`,
@@ -564,7 +580,8 @@ Shaka. The job runs that copy of Shaka and never runs the PR's code. Then:
 3. Edit each open PR’s description to recheck its latest commit. Repeat this
    after updating `SHAKA_REVISION`. Changing the pin leaves existing statuses
    in place until the workflow runs again.
-4. In the default branch's ruleset, require `shaka/evidence` with
+4. In the ruleset for each target branch you want to protect, require
+   `shaka/evidence` with
    **GitHub Actions** as its source. Skip this on a branch with a merge queue,
    because the workflow does not report on queued commits.
 
@@ -590,10 +607,9 @@ author can write here and the branch is in this repository.
 
 ### What the check does not prove
 
-The check proves that a checkpoint covers the commit and that the PR body has
-Shaka's marked description region, which may be empty or date from an earlier
-commit. It does not prove
-that the checkpoint was careful. The author or a listed user could post a
+On the normal path, the check requires a checkpoint for the commit and a
+description with a recognizable verification line. The description can date
+from an earlier commit. The check cannot tell how carefully someone reviewed it. The author or a listed user could post a
 checkpoint by hand, and a writer's own PR can carry the skip line, whose reason
 stays visible. It also has these limits:
 
