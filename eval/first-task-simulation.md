@@ -75,3 +75,51 @@ pass does not substitute for participant feedback or authorize a release.
 [acceptance]: https://github.com/shakacode/shaka/issues/277
 [seed]: https://github.com/shaka-eval-repos/shaka-first-task-1131-20261110-r2/tree/0eebcc10cc0d05ae33e0d1a95bc6a052cea4f5fd
 [guide]: https://shaka.shakacode.com/docs/getting-started
+
+## Optional handoff measurement for Codex app-server runs
+
+Skip this section for a manual chat. Use it only if your existing
+controller already receives usage events and you want to compare costs.
+The release rehearsal does not require a controller or a cost report.
+
+Use one fresh delivery session for a single model. Keep setup and reviewer
+sessions separate. In the Codex app-server controller, observe only the delivery
+thread's `thread/tokenUsage/updated` notifications. Keep the latest
+`params.tokenUsage.total` in memory. Leave approvals and the budget guard
+unchanged. Do not record command output, identifiers or transcripts for this report.
+
+Start a monotonic timer at delivery start. Take two snapshots from that same
+timer and counter set. Take the first when you confirm the PR opened, checking
+the actual PR if a response was lost. Take the second at the verified Ask
+handoff or when the run stops. For handoff, reread the live head, body and
+checkpoint and confirm they agree. Mark interrupted or unverified runs
+`stopped`. Never combine threads, models or reset counters.
+
+Record elapsed milliseconds, `inputTokens`, `cachedInputTokens` and
+`outputTokens` at each point. Use the first snapshot for work through PR
+opening. Subtract it from the second for the remaining work. Reject negative
+counts or deltas and cached input greater than total input in either stage.
+If usage is missing or unchanged, mark the affected usage unknown and keep
+the elapsed time. If the PR never opened, record the stopped run without
+a split. Count notifications when received, including any delayed updates.
+Time includes approval and CI waits.
+
+For each stage subtract cached input from input to get fresh tokens. Use
+the model's three OpenAI API prices from the [rate card](../skills/shaka/config/model-rates.yml)
+at the tested revision. Multiply fresh, cached and output tokens by their
+respective prices, add and divide by one million. Repeat with the fresh
+price for all input. Record both projections and the rate card revision.
+These flat rates exclude per-response surcharges. Never use them to
+enforce the budget or infer subscription charges.
+
+For example, a completed rehearsal measured these cumulative values:
+
+| Point | Elapsed ms | Input | Cached | Output |
+| --- | ---: | ---: | ---: | ---: |
+| Open | 274025 | 2156857 | 2078346 | 4788 |
+| Handoff | 714046 | 7316659 | 7212673 | 11155 |
+
+At the 1.1.0 GPT-6.3 Astra rates of $8, $0.40 and $40 per million,
+work through opening projects to $1.65 with caching and $17.45 without.
+The next 440021 ms added 25475 fresh, 5134327 cached and 6367 output
+tokens. That projects to $2.51 with caching and $41.53 without.
