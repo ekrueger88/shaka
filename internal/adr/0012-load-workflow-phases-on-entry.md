@@ -3,7 +3,8 @@
 Status: deferred on 2026-11-25; not approved and not implemented. Read
 [Why this is deferred](#why-this-is-deferred) before reopening it. On 2026-12-26 the
 maintainer approved only the `--phase` command, with
-[no phase deferred](#reopened-on-2026-12-26-print-one-phase-defer-none).
+[no phase deferred](#reopened-on-2026-12-26-print-one-phase-defer-none). Since
+2026-12-28 agents [load every phase that way from the start](#2026-12-28-skip-the-full-print).
 Date: 2026-11-25. Tracks [issue #1249](https://github.com/shakacode/shaka/issues/1249).
 
 ## Context
@@ -431,3 +432,40 @@ successful `workflow --phase` call printed as `workflow_phase`. Once a phase is 
 a command from it with no earlier load is a miss, and step 5 of [If this reopens](#if-this-reopens) says why
 that count is a lower bound. The log does not record summaries, so checking reloads after one
 also needs the session transcript.
+
+### 2026-12-28: skip the full print
+
+Until this change, `SKILL.md` had the agent run bare `shaka workflow` first and load the
+parts only after seeing the output cut. The print is about 99,000 characters, over both the
+Claude Code and Codex limits above, so its text could not arrive whole on either.
+
+Four Codex deliveries of two small tasks with Shaka 1.1.1 (Codex CLI 0.180.0, `gpt-6.3-astra`,
+medium effort) all printed the cut copy and then loaded all eight parts, one per response:
+
+- The cut copy added 9,081 to 10,889 input tokens at the third of 46 to 58 responses, and
+  stayed in context for the rest.
+- At $8 per million new input tokens and $0.40 cached, that is about $0.25 a delivery. The
+  deliveries cost $2.00 to $3.15 in total, reviewers included.
+
+`SKILL.md` now names `workflow --phase ID` as the only load, with each part in its own tool call.
+Every part is still loaded before Intake, so nothing is deferred and the cross-phase rules that
+keep deferral on hold stay in context. Bare `shaka workflow` still prints everything for people
+and reports.
+
+**Trials of the final wording.** Every session received all eight parts whole and printed no
+full copy:
+
+- One Claude Code session (`claude-opus-5-6`), which made the eight calls in one response.
+- Three Codex sessions that only loaded the workflow. Context after loading was about 33,900
+  tokens, against 42,800 to 44,600 in the four deliveries above.
+- One Codex session with a low automatic limit, summarized twice while its task sat in Verify. It
+  reloaded all eight parts whole both times and named `evidence guard` before staging as its next
+  workflow step, not Intake.
+- Two full Codex deliveries, one per task, which passed the same hidden checks as before. They cost
+  $2.02 and $3.34. The earlier deliveries of those tasks cost $2.00 and $2.11, and $2.41 and $3.15.
+  Run-to-run variation is larger than the saving, so these totals do not show it.
+
+**Wordings that failed.** The first draft said to start all eight calls in one step. A live Codex
+delivery put the eight prints in one `exec` call, whose combined output was cut, and then reloaded
+parts: the waste this change removes. The first draft also said to follow the procedure from
+Intake after every load. Review caught that this would restart a summarized task.
