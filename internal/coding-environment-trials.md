@@ -168,8 +168,8 @@ operating systems.
 These observations cover Claude Code (`claude-opus-5-6`) and Codex (`gpt-6.3-astra`)
 threads in one T3 Code environment on macOS, for
 [#1616](https://github.com/shakacode/shaka/issues/1616). Dates are UTC. The December 29
-runs used Shaka 1.1.1 (`e44d9382`) and T3 Code `t3 v0.1.18` in delegated threads. The Shaka
-and T3 Code versions for the earlier runs were not recorded.
+runs in the table used Shaka 1.1.1 (`e44d9382`) and T3 Code `t3 v0.1.18` in delegated threads.
+The Shaka and T3 Code versions for the earlier runs were not recorded.
 
 | Date | Case | Provider | Result |
 | --- | --- | --- | --- |
@@ -193,5 +193,41 @@ and T3 Code versions for the earlier runs were not recorded.
 - **Discovery shortcut:** In the December 29 run, Claude Code filtered threads by title.
   It did not page through the full list as the procedure asks.
 - **Not tested:** setup in Antigravity or Cursor threads, a top-level Cursor thread's
-  `T3CODE_THREAD_ID`, a fresh install in each provider, a setup record inherited by a forked
-  thread, two active towers for one repository, and a handoff carried through to a PR.
+  `T3CODE_THREAD_ID`, a fresh install in each provider, a complete setup record copied
+  into a fork, two active towers for one repository, and a handoff carried through to a PR.
+
+### Retest with the tower fix
+
+On December 29 UTC, Codex used the revised instructions in
+[#1778](https://github.com/shakacode/shaka/pull/1778) at `8a68b607`.
+It refused the duplicate setup because the repository already had a tower.
+In a read-only master check, Codex verified one active tower in each of two
+repositories and rejected inherited messages in a fork. T3 still identified
+those messages as inherited and supplied their original thread.
+
+## December 2026 T3 Code and Tstack trials
+
+On December 29 UTC, Claude Code and Codex each tried “full send” and “full stop”
+once with Shaka 1.1.1 in separate clones with pushes blocked. All four delegated
+runs stopped after planning. For “full send”, both retained the repository's
+Ask policy. For “full stop”, both reserved the merge for the user. No branch
+or PR changed. The trials did not exercise a live merge queue, auto-merge or
+a transfer of ownership.
+
+### CI notifications in the owning thread
+
+On December 29 UTC, each provider registered one watch in a top-level
+T3 thread on a separate disposable PR with one required check. The earlier
+delegated probes lacked this tool. A wake means T3 resumed the owning thread
+without another user message.
+
+- **Claude Code** woke after a workflow setup failure and again after a
+  replacement commit passed, without a second watch registration. A superseded
+  failure produced no separate wake during the trial.
+- **Codex** used `watch_pull_request` with `until: merged`. It woke on the
+  intended test failure at `1bc561cd` and again on December 30 UTC when
+  T3 reported that the correction at `36d4dda7` passed. Both notifications
+  came from the same watch. Codex closed the PR without merging it.
+
+These checks did not cover comments, reviews or feedback after a merge
+decision was handed back to the user.
