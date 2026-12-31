@@ -24,6 +24,17 @@ For either route, look under **Risk and review** for the council type, the commi
 reviewed, the result and any gaps. Your agent explains the findings under **Verification**.
 For a formal council, open the review link to see which reports count toward merge.
 
+The Council estimate is part of the PR total. To recover it, your agent can use
+`shaka usage publish --council` with a private list of delegate runs. This reads
+local T3 metadata with `sqlite3` in read-only mode and checks for a single turn
+in the matching Codex, Claude Code or Antigravity session. If T3's storage format
+changes or a session is ambiguous, expect a partial estimate or `UNKNOWN`.
+The PR shows which providers are missing.
+
+When switching machines or reverting Shaka, ask your agent to refresh the PR
+with a version that supports `--council`. Older versions can count a response
+twice when a previous estimate already includes it.
+
 For what an agent merge checks, see [review settings](settings.md#reviewrequired). A person who
 clicks **Merge** on GitHub skips those checks unless you
 [require a Shaka checkpoint](settings.md#require-a-shaka-checkpoint-before-merge).
@@ -99,10 +110,21 @@ thread context they can see. Use it only on material you may share with every on
 
 ### Build and review with `/council`, then ask for a Shaka polish
 
-Use this when you iterate in T3 Code outside Shaka, run `/council` until real bugs are
-fixed, and open a PR with your `## Council review` table labeled with the reviewed commit
-SHA. Then ask Shaka to polish the PR without
-rewriting your commits or merging:
+When you work outside Shaka, ask the agent that will open the PR to track costs
+before the first round. A later polish can carry the original estimate but can't
+recover the delegate list from scores.
+
+```text
+Keep a private list of child thread and run IDs, providers, rounds and reviewed commits.
+When you open the PR, follow Shaka's “Report Council costs” procedure in council-summary.md.
+Publish the returned usage and advisory summary in Shaka's description before polish.
+Name any missing providers
+```
+
+Run `/council` until real bugs are fixed. Keep the `## Council review` score table
+and reviewed commit SHA outside Shaka's section. Check that the PR shows the
+Council subtotal or explains what is missing. Then ask Shaka to polish it
+without rewriting your commits or merging.
 
 ```text
 /shaka polish https://github.com/OWNER/REPO/pull/N with review
