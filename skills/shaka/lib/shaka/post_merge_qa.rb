@@ -1,0 +1,67 @@
+# frozen_string_literal: true
+
+require_relative 'error'
+require_relative 'labels'
+require_relative 'merge_hold'
+require_relative 'qa_final_reads'
+
+module Shaka
+  # The policy for a flagged PR when merge.qa_timing is after_merge: no approval holds the merge, and a label
+  # on the PR lets QA find it afterwards. A PR recorded before the team chose after_merge has no label yet, so
+  # the merge and its handoff each add a missing one.
+  class PostMergeQa
+    include QaFinalReads
+
+    LABEL = Labels::QA_REQUIRED
+    COLOR = 'E29BFF'
+    DESCRIPTION = 'QA checks this change after it merges; the merge does not wait'
+    NOT_FOUND = 404
+    # 403: the caller may apply labels but not create them. 422: another run created it first.
+    TOLERATED_CREATE_FAILURES = [403, 422].freeze
+
+    def initialize(github)
+      @github = github
+    end
+
+    def handoff(_pull) = {}
+    def unapplied_labels(_pull) = []
+    def verify_current!(_pull, _proof) = {}
+    def timing = 'after_merge'
+
+    def label_missing!(pull)
+      label! unless MergeHold.new([LABEL]).label(MergeHold.new.names(pull))
+    end
+
+    def label!
+      ensure_repository_label
+      path = "repos/#{@github.repository}/issues/#{@github.number}/labels"
+      applied = @github.api(path, method: 'POST', fields: { labels: [LABEL] }, expected: Array)
+      raise Error, "GitHub did not confirm the #{LABEL} label; retry." unless
+        applied.any? { |label| Hash.try_convert(label)&.fetch('name', nil).to_s.casecmp?(LABEL) }
+
+      { 'qaTiming' => timing, 'label' => LABEL }
+    end
+
+    private
+
+    # Writing the label first keeps the hold and consent reads as the last thing before the merge.
+    def before_gates!(pull) = label_missing!(pull)
+    def after_gates!(_fresh, _proof, consent) = consent ? MergeApprovalLabel.latest_changes(@github) : {}
+
+    # A new repository label gets this color and description; an existing one keeps the maintainer's.
+    def ensure_repository_label
+      @github.api("repos/#{@github.repository}/labels/#{LABEL}")
+    rescue Error => e
+      raise unless e.http_status == NOT_FOUND
+
+      create
+    end
+
+    def create
+      fields = { name: LABEL, color: COLOR, description: DESCRIPTION }
+      @github.api("repos/#{@github.repository}/labels", method: 'POST', fields:)
+    rescue Error => e
+      raise unless TOLERATED_CREATE_FAILURES.include?(e.http_status)
+    end
+  end
+end

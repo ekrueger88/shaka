@@ -47,7 +47,7 @@ module Shaka
       return { 'requiredLabelsUnavailable' => @qa_policy_error } if @qa_policy_error
       return {} unless @required_labels
 
-      @qa.merge('qaRequired' => true)
+      @qa.merge('qaRequired' => true, 'qaTiming' => @required_labels.timing)
     end
 
     def ready_attention_fact(snapshot)
@@ -93,7 +93,7 @@ module Shaka
     def report_stale_qa_wait
       return unless qa_requested? && @qa_pending.empty? && !held_label
 
-      @owed << 'Required approvals are satisfied. Clear awaiting-qa and continue the normal Ask or Auto handoff.'
+      @owed << 'No required approval is pending. Clear awaiting-qa and continue the normal Ask or Auto handoff.'
     end
 
     # A wake source replaces the label because the agent acts next.
