@@ -33,15 +33,8 @@ for an illustrated example.
 
 ## Find what needs your attention
 
-Start near the top of the PR description:
-
-| Look for | What it tells you |
-| --- | --- |
-| **Summary** and **Intent** | What changed, why, what users will notice, and whether it matches your request. |
-| **Risk** and **Risk and review** | How carefully to review, and which code to read first. |
-| **Verification** | What was checked and what remains unproven. |
-| **Decisions to make**, when present | Questions needing your judgment, with options and a recommendation. |
-| **Checkpoint** link | The assessment of whether the result is worth merging, including unresolved concerns. |
+Start near the top of the PR description. [Decide from the PR](#decide-from-the-pr)
+gives the order to read it in.
 
 See [what each risk level asks of you](reference/pr-record.md#risk-and-review).
 Inspect screenshots or try the changed feature when your judgment depends on the
@@ -52,6 +45,69 @@ To get a walkthrough, ask the agent for one; see [`walkthrough.publish`](setting
 
 Evidence should cover the version you're reviewing. Passing checks support a
 decision; they do not settle every product choice or prove every claim.
+
+## Decide from the PR
+
+Use these questions to choose your next action. Before approving or merging,
+check the [merge requirements](reference/pr-record.md#merge-approval) and
+[follow-up steps](reference/pr-record.md#before-and-after-merge).
+
+1. **Is the work on hold?** Pause for a draft, a warning or **Decisions to make**.
+   Verify the source and current state before acting on a request.
+2. **Is the recommendation current?** Check for an [explicit opt-out](settings.md#checkpoint)
+   in the [trusted settings](settings.md#which-settings-apply) or for this task.
+   If authorized, verify the reason and ask for any missing note on the PR.
+   Continue to step 3. Otherwise, in this PR’s conversation, find the
+   newest [checkpoint](reference/pr-record.md#checkpoint) from the account
+   that published the description. Confirm you trust the account and the report
+   covers the latest commit. A replacement can change the recommendation on the
+   same commit. Ask for a refresh if you can’t verify the source or revision.
+3. **Does the work match your request?** Read **Summary** and **Intent**.
+   Check deferred work and decisions attributed to you.
+4. **What remains unproven?** Match [checks and review](reference/pr-record.md#verification-results)
+   to this PR and commit. Investigate failures, missing results and
+   [what a green status covers](settings.md#what-the-check-does-not-prove).
+   Wait for required checks even when the checkpoint was skipped.
+   Verify a fix or authorized acceptance for each **Merge limitation**.
+5. **Can you accept the risk?** Wait for unfinished reviews. When there’s a
+   checkpoint, read the verdict, **Weakest claim** and **Next check**. If the
+   description and checkpoint disagree on risk, use the higher rating until
+   you resolve it.
+
+Open the chat when you need more context or want the agent to act.
+
+- You gave instructions in the chat after the description was last published.
+- The PR records a decision as yours and you do not remember making it.
+- The PR says the agent is still working, or you want to know whether it plans to
+  rebase or revise.
+- You need the agent to change direction.
+
+For [questions on the PR](working-with-shaka.md#find-prs-waiting-on-you)
+or [approval on GitHub](reference/pr-record.md#merge-approval), follow the
+PR’s handoff.
+
+Read the code when any of these holds. Start with any files flagged under **Risk
+and review**, or with **Files changed** when none are flagged.
+
+- The risk is High.
+- The change rewrites a check or rule that protects merging.
+- A check failed, or validation is `UNKNOWN` for this commit.
+- The weakest claim is the thing the PR exists to prove.
+
+Look outside the PR for what no description can know: whether the branch now
+conflicts, whether another PR already fixed the problem, and whether your deploy
+pipeline is healthy. GitHub’s merge box shows conflicts.
+
+To settle one open point without reading the whole chat, ask in it:
+
+```text
+Answer from the PR and your checks only: what ran on the latest commit, and what failed
+```
+
+Deciding from the page means trusting the reported evidence. Tests and
+reviews miss problems. This order is guidance and has not been tested against
+another. [When is the PR enough?](articles/when-the-pr-is-enough.md) reports what AI
+readers chose from PR pages alone, and what they missed.
 
 ## Walk through the code together
 
