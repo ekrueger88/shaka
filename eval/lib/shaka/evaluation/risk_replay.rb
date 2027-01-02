@@ -36,14 +36,50 @@ module Shaka
       # the digests let the scorer refuse a packet that has changed since.
       def run(rows)
         same_policy!
-        @comparison[:tools] = RiskReplayInputs.tools(@helper, @host)
         @comparison[:cases] = rows.map { |row| row.fetch('id') }
         @packets = rows.to_h { |row| [row.fetch('id'), File.binread(File.join(CASES, row.fetch('packet')))] }
         @comparison[:packets] = @packets.transform_values { |bytes| Digest::SHA256.hexdigest(bytes) }
-        super
+        with_helpers { super }
       end
 
       private
+
+      # Each arm's helper, chosen before any sign-in or spend and recorded with the rubric it holds. A rubric
+      # comparison stages a private copy per arm; any other comparison runs the installed helper in both.
+      def with_helpers(&)
+        revision = RiskReplayInputs.revision(@helper)
+        return use(%i[baseline candidate].to_h { |arm| [arm, @helper] }, revision, &) unless rubric_comparison?
+
+        Dir.mktmpdir('helpers-', @directory) { |directory| use(staged(directory, revision), revision, &) }
+      end
+
+      def rubric_comparison? = @options.key?(:candidate_rubric)
+
+      # The copies, provided the installation stayed at the recorded revision while it was copied. An update in
+      # between would leave a record naming a helper other than the one that rated.
+      def staged(directory, revision)
+        helpers = RiskReplayInputs.stage(@helper, directory, @options.fetch(:candidate_rubric))
+        return helpers if revision == RiskReplayInputs.revision(@helper)
+
+        raise ArgumentError, 'The installed helper changed while the replay copied it; run the replay again'
+      end
+
+      def use(helpers, revision)
+        @helpers = helpers
+        @comparison[:tools] = RiskReplayInputs.tools(revision, @host, (helpers if rubric_comparison?))
+        yield
+      end
+
+      # The arm's helper rates the case; the installed helper still reads usage, so both arms are priced alike.
+      def execute(row, arm, root, snapshot)
+        @launcher = @helpers.fetch(arm)
+        super
+      end
+
+      # Both arms of a rubric comparison run their copies on the Ruby running this replay.
+      def capture_environment(root, temporary)
+        rubric_comparison? ? super.merge(RiskReplayInputs::RUBY) : super
+      end
 
       # Checked before any sign-in or spend, and recorded, so the scorer applies the same policy the arms ran under.
       def same_policy!

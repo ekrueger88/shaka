@@ -1,6 +1,9 @@
 # frozen_string_literal: true
 
+require 'digest'
+require 'fileutils'
 require 'open3'
+require 'rbconfig'
 require_relative '../../../../skills/shaka/lib/shaka/configuration'
 require_relative '../../../../skills/shaka/lib/shaka/post_implementation/risk'
 require_relative 'review_replay_fixture'
@@ -10,6 +13,11 @@ module Shaka
     # The inputs a risk replay reads outside its fixtures: each arm's committed policy and the tools that rated.
     module RiskReplayInputs
       CLIS = { 'claude-code' => 'claude', 'codex' => 'codex' }.freeze
+      # Where an installed helper keeps the rating rubric, relative to its skill directory.
+      RUBRIC = 'config/post-implementation-risk.md'
+      # A copy carries no installation record, so its launcher would take `ruby` from PATH. Every call to a
+      # copy names the Ruby running the replay instead.
+      RUBY = { 'SHAKA_RUBY' => RbConfig.ruby }.freeze
 
       module_function
 
@@ -31,12 +39,87 @@ module Shaka
         ENV.update(saved)
       end
 
-      # The installed helper supplies the rating rubric and report parser, and the provider CLI runs the model,
-      # so a record names both; UNKNOWN when either cannot be read.
-      def tools(helper, host)
-        { 'helper' => helper_revision(File.expand_path('../../..', File.dirname(helper))),
-          'cli' => version(CLIS.fetch(host)) }
+      # The installed helper supplies the report parser and the provider CLI runs the model, so a record names
+      # the helper's revision, as read before any copy was made, and the CLI; UNKNOWN when one cannot be read.
+      # A rubric comparison also names the rubric in each arm's copy. Other comparisons launch the installed
+      # helper for every call, where a digest read once could not say what a later call read.
+      def tools(revision, host, staged = nil)
+        tools = { 'helper' => revision, 'cli' => version(CLIS.fetch(host)) }
+        staged ? tools.merge('rubrics' => staged.transform_values { |helper| rubric_digest(helper) }) : tools
       end
+
+      def revision(helper) = helper_revision(File.expand_path('../../..', File.dirname(helper)))
+
+      def rubric_digest(helper)
+        path = File.join(skill(helper), RUBRIC)
+        File.file?(path) ? Digest::SHA256.file(path).hexdigest : 'UNKNOWN'
+      end
+
+      # A rubric comparison runs two private copies of the installed skill, one per arm. The installed skill is
+      # read once, into the baseline's copy; the candidate's copy is made from that one and given the new wording.
+      # The wording is then the only difference, whatever an update or edit does to the installation meanwhile.
+      def stage(helper, directory, rubric)
+        baseline = copy(helper, skill(helper), File.join(directory, 'baseline'))
+        plain!(skill(baseline))
+        new_wording!(File.join(skill(baseline), RUBRIC), rubric)
+        candidate = copy(helper, skill(baseline), File.join(directory, 'candidate'))
+        File.binwrite(File.join(skill(candidate), RUBRIC), rubric)
+        runnable!(baseline:, candidate:)
+      end
+
+      # Starts each copy once on a command that needs no reviewer. A state directory that cannot run programs,
+      # such as one on a noexec volume, would otherwise fail each call only after its budget was reserved, which
+      # blocks the shared budget until someone reconciles it.
+      def runnable!(helpers)
+        blocked = helpers.values.reject { |helper| starts?(helper) }
+        return helpers if blocked.empty?
+
+        raise ArgumentError, "The copied helper cannot run from the state directory: #{blocked.first}"
+      end
+
+      def starts?(helper)
+        Open3.capture2e(RUBY, helper, 'help').last.success?
+      rescue SystemCallError
+        false
+      end
+
+      # Both wordings must be readable text and differ, or an arm would be paid for with no rating guidance.
+      def new_wording!(installed, rubric)
+        raise ArgumentError, "The helper holds no rubric at #{RUBRIC}" unless File.file?(installed)
+
+        baseline = File.binread(installed)
+        { 'The candidate rubric' => rubric, "The helper's rubric at #{RUBRIC}" => baseline }.each do |name, bytes|
+          raise ArgumentError, "#{name} holds no words or is not UTF-8 text" unless text?(bytes)
+        end
+        raise ArgumentError, 'The candidate rubric matches the installed one; nothing to compare' if rubric == baseline
+      end
+
+      # A rubric has words: at least one letter or digit, which no kind of blank text has.
+      def text?(bytes)
+        text = bytes.dup.force_encoding(Encoding::UTF_8)
+        text.valid_encoding? && text.match?(/[[:alnum:]]/)
+      end
+
+      # A copy keeps any link the installation holds, and writing the candidate's wording through one would
+      # change the installation itself, so a linked skill is refused before anything is written.
+      def plain!(root)
+        links = Dir.glob('**/*', File::FNM_DOTMATCH, base: root).select { |name| File.symlink?(File.join(root, name)) }
+        return if links.empty?
+
+        raise ArgumentError,
+              "The installed skill holds links, which a copy cannot isolate: #{links.first(5).join(', ')}"
+      end
+
+      # Copies a skill into package/skills/shaka, as an installation lays it out; returns the copy's helper.
+      def copy(helper, source, package)
+        target = File.join(package, 'skills/shaka')
+        FileUtils.mkdir_p(File.dirname(target))
+        FileUtils.cp_r(source, target)
+        File.join(target, File.basename(File.dirname(helper)), File.basename(helper))
+      end
+
+      # The skill directory a helper at scripts/shaka runs from.
+      def skill(helper) = File.expand_path('..', File.dirname(helper))
 
       def helper_revision(root)
         revision, ok = capture('git', '-C', root, 'rev-parse', 'HEAD')

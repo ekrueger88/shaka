@@ -1,8 +1,8 @@
 # Replay checkpoint risk ratings
 
-Before changing the checkpoint's model or this repository's checkpoint prompt, rerun
-the checkpoint on past PRs and compare the risk ratings. The replay leaves
-GitHub labels, comments, and merge state untouched.
+Before changing the checkpoint's model, this repository's checkpoint prompt, or Shaka's
+rating rubric, rerun the checkpoint on past PRs and compare the risk ratings. The replay
+leaves GitHub labels, comments, and merge state untouched.
 
 The replay reuses the [reviewer replay](../review-replay/README.md): the same
 subscription sign-in, isolated fixtures, private state directory, and shared budget.
@@ -27,10 +27,48 @@ eval/bin/review-replay --checkpoint-risk --repeat 3 \
   --state PRIVATE_STATE_DIR --budget SHARED_BUDGET_DIR --pr PR_NUMBER --cap 15 --preview
 ```
 
-Change one setting between the arms: the model, or the settings commit with
+Change one setting between the arms: the model, the settings commit with
 `--candidate-criteria` for a change to `.agents/shaka/instructions/checkpoint.md` or the
-checkpoint's replacement prompt. The installed helper supplies the packaged rating
-rubric, so comparing changes to that rubric needs two helpers and is not covered here.
+checkpoint's replacement prompt, or the rubric as the next section describes.
+
+## Compare two rubrics
+
+The installed helper supplies the packaged rating rubric,
+`skills/shaka/config/post-implementation-risk.md`. To test new wording, write it to a
+file and add `--candidate-rubric NEW_RUBRIC.md` and `--effort LEVEL`, with the same model
+and `--criteria` for both arms:
+
+```sh
+eval/bin/review-replay --checkpoint-risk --repeat 3 \
+  --helper /absolute/path/to/installed/scripts/shaka --candidate-rubric NEW_RUBRIC.md \
+  --reviewer openai/codex --criteria SETTINGS_SHA --effort medium \
+  --baseline-model MODEL --candidate-model MODEL \
+  --state PRIVATE_STATE_DIR --budget SHARED_BUDGET_DIR --pr PR_NUMBER --cap 15 --preview
+```
+
+Before it signs in or spends anything, the replay copies the installed skill into the
+state directory for the baseline arm, then copies that copy for the candidate arm and
+puts the new wording in it. The wording is then the only difference between the arms,
+and neither copy changes during the run, even if Shaka updates or the file is edited.
+Both copies run the Ruby that runs the replay. Each record names both arms' rubric
+digests under `comparison.tools.rubrics`, and the candidate arm's selection names its
+digest. The copies are removed when the run ends.
+
+The replay refuses to start, before any sign-in or spend, when:
+
+- either wording is missing, holds no words or is not UTF-8 text, or the two are identical;
+- the installed skill holds symbolic links, because writing the new wording through a
+  link would change the installation;
+- Shaka's revision changes while it copies, so the recorded revision is the one that rated;
+- a copy does not start from the state directory, as on a `noexec` volume.
+
+Other comparisons launch the installed helper for every call and record no rubric digest.
+
+Read the file before you run it. Its text joins the checkpoint's fixed instructions, so
+wording taken from a proposed PR is an instruction you are choosing to give the reviewer.
+
+The checkpoint has no flag that replaces the rubric, so a repository cannot swap it in a
+real run.
 
 Each run calls `shaka post-implementation run` on the case's head with its frozen
 packet. The arm's settings commit, not the one in force when the PR merged, decides
@@ -55,8 +93,9 @@ the case file or other scoring material, as the reviewer replay guide describes.
 eval/bin/risk-replay-score --state PRIVATE_STATE_DIR
 ```
 
-The scorer prints JSON for each arm and case, and refuses a state directory that
-holds more than one replay run or was recorded against a different case file.
+The scorer prints JSON for each arm and case, then what changed between the arms. It
+refuses a state directory that holds more than one replay run or was recorded against a
+different case file.
 Records name their run, reviewer, effort, cases, repeats, and each arm's model and
 settings commit, so an arm the replay never reached still shows as unattempted. It keeps the model's judgment apart from Shaka's
 deterministic risk gate:
@@ -78,6 +117,26 @@ deterministic risk gate:
   required checks, so a pass here is not a merge.
 - `failed`, `dollars`, `duration_ms`: runs with no rating, and their cost and time.
   Missing usage or timing makes a total `UNKNOWN`.
+- `rating_counts`, `level_counts`: for the arm, how many repeats the reviewer rated at
+  each level, and how many merge would read at each level after the risk areas raise a
+  rating and an unready checkpoint counts as `unknown`.
+- `rating_shares`, `level_shares`: the same as parts of the arm's rated repeats, so an
+  arm that stopped early still compares. `UNKNOWN` when the arm rated nothing.
+
+`moves` compares the arms for each case:
+
+- `rating`: `down` when any candidate repeat rates below the baseline arm's lowest
+  rating, because merge reads one rating. `up` when none does and one rates above the
+  baseline's highest. `same` otherwise, so spread inside the baseline's own range is not
+  a move. `unknown` ranks as high.
+- `risk_gate`: for each threshold, how many repeats passed in each arm, and
+  `newly_passes`. A pass is new only when the baseline passed in no repeat:
+  `every_repeat`, `some_repeats`, or `no`.
+- A case with a failed or unattempted repeat in either arm reports `UNKNOWN` for
+  `rating` and `newly_passes`, because the missing rating could be the one that moved.
+
+This repository's risk areas raise most of its paths, so few cases can newly pass its
+gate. Read `rating` and `rating_shares` for what the wording changed.
 
 Comparisons with the maintainer's rating stay `UNKNOWN` until a case records one.
 
