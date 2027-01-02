@@ -62,7 +62,8 @@ The replay refuses to start, before any sign-in or spend, when:
 - Shaka's revision changes while it copies, so the recorded revision is the one that rated;
 - a copy does not start from the state directory, as on a `noexec` volume.
 
-Other comparisons launch the installed helper for every call and record no rubric digest.
+Model and settings comparisons use one private helper copy for both arms. Both
+record its rubric digest. The baseline copy prices both arms using the rate card from the replay checkout.
 
 Read the file before you run it. Its text joins the checkpoint's fixed instructions, so
 wording taken from a proposed PR is an instruction you are choosing to give the reviewer.
@@ -79,30 +80,92 @@ policy it checked; the scorer applies that recorded policy. Each record names
 the helper revision and the reviewer CLI version that produced it. An arm whose
 checkpoint is turned off spends nothing and stops the run.
 
-Use a new state directory for each comparison. The first call that ends without a
-rating stops the run, as in the reviewer replay, and the scorer counts the calls it
-never made as unattempted. To retry, run the comparison again into a new state
-directory and score each directory on its own; rerunning into the old one repeats
-calls that already finished. Missing usage leaves a budget reservation to reconcile
-first. Before scoring, check the transcripts for reads of
-the case file or other scoring material, as the reviewer replay guide describes.
+## Resume or split a comparison
+
+Start each batch in a fresh private state directory. Before spending, the runner
+requires a clean helper revision and a known reviewer CLI version. Both commands default to
+`v1.jsonl`. Use `--bank vN` on both to select another version. For small batches,
+run one `--case ID` per directory. Each case keeps its position in the full bank
+when choosing which arm goes first. Before reserving any calls, the runner checks
+that the selected IDs name commits and each head descends from its recorded
+base in the local checkout. The staged helper checks every selected packet
+before the first call, including during preview.
+Keep the same shared budget directory, PR number
+and cap across batches. Two arms take `2 × cases × repeats` calls before retries.
+Batching cannot extend the $15 per PR or $200 monthly limit. One last call can
+cross the cap.
+
+If validation rejects a new run before its first reservation, correct the command
+and start again in the same directory. The first reservation writes `comparison.jsonl`
+before the ledger records a start.
+
+The first call without a rating stops the run. After checking the cause, add
+`--resume` to the same command without `--preview`. The runner skips each completed
+case, arm and repeat, including an explicit `unknown` rating. It retries a settled
+failure and keeps its cost. A completed batch makes no further calls.
+
+Resume from the latest state. Copies share the next reservation ID, so a stale
+copy cannot spend again against the same ledger. Keep the directory intact,
+including `comparison.jsonl`, which lists the original
+inputs, reservations and saved record digests. Resume checks these against the current inputs
+and the shared ledger. Each settlement must match both the result digest and
+the recorded cost. If usage is unknown, that batch cannot resume automatically.
+Missing usage or a crash can leave a pending reservation.
+Any pending reservation in the shared ledger blocks resume until reconciled.
+Never delete it or switch budgets. Use the original CLI and helper versions.
+The runner checks the CLI version before and after each call. A change or failed
+probe after a call blocks resume. You can still score earlier ratings and see
+the affected call’s recorded cost. Check the ledger for settlement. Use a stable
+CLI installation. Probes run under the state directory and compare reported
+versions. They cannot identify a wrapper that changes tools per invocation.
+If the process stopped after saving a result, resume can recover it from its
+matching settlement even if the inventory update never finished. The runner saves
+the intended slot under the budget lock before the ledger start. Resume can
+reuse that ID only if the inventory still marks it as pre-launch and the ledger
+has no start for it. After a start, a missing result blocks resume even after
+settlement. Restore the original record if available.
+New results use `.replay` files containing JSON. Older scorers look for `.json`
+and would count unresolved results. Keep using the new scorer for these runs,
+including after a rollback. Older runs without an inventory can still be scored separately.
+Only runs that recorded the helper snapshot and rate card can be combined.
 
 ## Score it
 
+Check transcripts for reads of the case file or scoring material first. The fixture
+includes the historical checkout, so files already committed there remain visible.
+
 ```sh
 eval/bin/risk-replay-score --state PRIVATE_STATE_DIR
+eval/bin/risk-replay-score --state BATCH_A --state BATCH_B
 ```
 
-The scorer prints JSON for each arm and case, then what changed between the arms. It
-refuses a state directory that holds more than one replay run or was recorded against a
-different case file.
-Records name their run, reviewer, effort, cases, repeats, and each arm's model and
-settings commit, so an arm the replay never reached still shows as unattempted. It keeps the model's judgment apart from Shaka's
-deterministic risk gate:
+The scorer checks the bank and each selected packet. Batches must agree on
+the saved budget directory, PR number, cap, tools, rubrics, rate card, reviewer,
+effort, arms, policy and repeat count. Scoring needs no access to the budget directory.
+Duplicate records or two completed ratings for the same case, arm and repeat stop scoring.
+`routed_models` lists the models reported for each configured model's ratings.
+If the same configured model has different known routes, scoring stops. Within
+one batch the runner settles the conflicting call and stops before another
+reservation, including on resume. Only joint scoring can detect a conflict
+between independent batches. An `UNKNOWN` entry means the usage report
+could not confirm which model ran.
 
-- `attempted`, `unattempted`, `rated`, `ratings`, `consistent`: the repeats run, the
-  planned ones never run, the ones that gave a rating, what each said, and whether they
-  agree. Agreement is `UNKNOWN` with fewer than two ratings. A report that omits its
+`complete` covers the union of the supplied case selections. Check `omitted_cases`
+before treating the score as a whole-bank result. A partial run still reports
+unattempted repeats and leaves affected moves `UNKNOWN`. The scorer reads local
+results. A saved intent can precede the ledger start, so it cannot prove that a
+reviewer ran. Each arm and case reports these slots separately as `unresolved`
+when the result is missing from the inventory. Cost and duration are then
+unknown. An unverified CLI version also leaves a slot unresolved but preserves
+the recorded cost and duration. Unresolved slots block overlapping ratings from
+another batch. Check the budget ledger for starts and settlements.
+
+The scorer distinguishes the model’s judgment from Shaka’s deterministic risk gate.
+
+- `attempted` counts distinct repeats with a resolved result. `unattempted` counts
+  repeats with no recorded attempt or intent. `rated`, `ratings` and `consistent`
+  tell you how many gave a rating, what each said and whether they agree.
+  Agreement is `UNKNOWN` with fewer than two ratings. A report that omits its
   rating counts as failed. A reviewer's explicit `unknown` counts as a rating that holds
   at the gate, and as `abstain` against a reference.
 - `matches_published`: repeats matching the rating the original checkpoint published.
@@ -115,7 +178,9 @@ deterministic risk gate:
   allow. As in merge, a checkpoint that is not ready holds; `wrong_passes` and
   `needless_holds` judge the reviewer's rating alone. Merge also checks verification adequacy, size limits, hold labels, and
   required checks, so a pass here is not a merge.
-- `failed`, `dollars`, `duration_ms`: runs with no rating, and their cost and time.
+- `runs` counts resolved results, including retries. `failed` counts those without
+  a rating. Both exclude unresolved slots. An earlier failed attempt still counts
+  if a retry is unresolved. `dollars` and `duration_ms` include every attempt.
   Missing usage or timing makes a total `UNKNOWN`.
 - `rating_counts`, `level_counts`: for the arm, how many repeats the reviewer rated at
   each level, and how many merge would read at each level after the risk areas raise a
@@ -159,7 +224,6 @@ the published rating, and the merge outcome. The original repair history was not
 kept either, so every packet says so.
 
 Keep v1 frozen. A maintainer adds reference ratings by setting `reference` to `low`,
-`medium`, or `high` in a new version, named in `RiskReplay::CASE_FILE` so the replay
-and the scorer both read it, together with the cases that tune a prompt kept
-apart from the cases that measure it. Four cases can expose a regression; they cannot
+`medium`, or `high` in a new version. Select it with `--bank` and keep the cases
+that tune a prompt apart from the cases that measure it. Four cases can expose a regression; they cannot
 calibrate a threshold.

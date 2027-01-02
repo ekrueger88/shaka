@@ -5,6 +5,7 @@ require 'digest'
 require 'securerandom'
 require_relative 'review_replay'
 require_relative 'risk_replay_inputs'
+require_relative 'risk_replay_state'
 
 module Shaka
   module Evaluation
@@ -12,7 +13,7 @@ module Shaka
     # isolation, budget and private records. Nothing reaches GitHub, so past labels and merge state stay unchanged.
     class RiskReplay < ReviewReplay
       CASES = File.expand_path('../../../risk-replay', __dir__)
-      # The case version both the replay and the scorer read; a new version changes only this name.
+      # The default risk bank for both commands.
       CASE_FILE = File.join(CASES, 'v1.jsonl')
       # The checkpoint names its reviewer as PROVIDER/FAMILY, as `post-implementation run` takes it, with --model.
       HOSTS = { 'anthropic/claude' => 'claude-code', 'openai/codex' => 'codex' }.freeze
@@ -23,12 +24,11 @@ module Shaka
         PostImplementationReport::RISK.include?(risk&.dig('rating')) && risk != PostImplementationReport::LEGACY_RISK
       end
 
-      # Every record names its whole comparison, down to the invocation and the case file it read, so the scorer
-      # can refuse to pool two runs, count the runs a stop prevented, and refuse a case file that has changed since.
       def initialize(options)
         super
+        digest = options.fetch(:case_file) { Digest::SHA256.file(CASE_FILE).hexdigest }
         @comparison = { invocation: SecureRandom.uuid, reviewer: @reviewer, effort: options[:effort],
-                        repeats: options.fetch(:repeat, 1), case_file: Digest::SHA256.file(CASE_FILE).hexdigest,
+                        repeats: options.fetch(:repeat, 1), case_file: digest,
                         arms: options.slice(:baseline, :candidate) }
       end
 
@@ -37,28 +37,42 @@ module Shaka
       def run(rows)
         same_policy!
         @comparison[:cases] = rows.map { |row| row.fetch('id') }
-        @packets = rows.to_h { |row| [row.fetch('id'), File.binread(File.join(CASES, row.fetch('packet')))] }
+        @packets = rows.to_h { |row| [row.fetch('id'), File.binread(RiskReplayBank.path(row.fetch('packet')))] }
         @comparison[:packets] = @packets.transform_values { |bytes| Digest::SHA256.hexdigest(bytes) }
-        with_helpers { super }
+        with_helpers { run_batch(rows) { super } }
       end
 
       private
 
-      # Each arm's helper, chosen before any sign-in or spend and recorded with the rubric it holds. A rubric
-      # comparison stages a private copy per arm; any other comparison runs the installed helper in both.
-      def with_helpers(&)
-        revision = RiskReplayInputs.revision(@helper)
-        return use(%i[baseline candidate].to_h { |arm| [arm, @helper] }, revision, &) unless rubric_comparison?
+      def run_batch(rows)
+        helper = @helpers.fetch(:baseline)
+        RiskReplayBank.check_packets(helper, @packets)
+        return yield if @options[:preview]
 
-        Dir.mktmpdir('helpers-', @directory) { |directory| use(staged(directory, revision), revision, &) }
+        @native_usage = NativeUsage.new(helper:, rate_root: @source, environment: RiskReplayInputs::RUBY)
+        @comparison[:rate_card] = @native_usage.rate_card_hash
+        @state = RiskReplayState.new(@directory)
+        @state.synchronize(File::LOCK_EX) do
+          @done, @routes = @state.start(@comparison, @options, rows)
+          yield unless complete?
+        end
       end
 
-      def rubric_comparison? = @options.key?(:candidate_rubric)
+      def complete? = @done.size == @packets.size * 2 * @comparison.fetch(:repeats)
+
+      def replay(row, arm) = (super unless @done&.include?([row.fetch('id'), arm.to_s, @repeat]))
+
+      # Each arm's helper, chosen before any sign-in or spend and recorded with the rubric it holds. A rubric
+      # comparison needs one private copy per arm. Model and settings comparisons share one copy.
+      def with_helpers(&)
+        revision = RiskReplayInputs.revision(@helper)
+        Dir.mktmpdir('helpers-', @directory) { |directory| use(staged(directory, revision), revision, &) }
+      end
 
       # The copies, provided the installation stayed at the recorded revision while it was copied. An update in
       # between would leave a record naming a helper other than the one that rated.
       def staged(directory, revision)
-        helpers = RiskReplayInputs.stage(@helper, directory, @options.fetch(:candidate_rubric))
+        helpers = RiskReplayInputs.stage(@helper, directory, @options[:candidate_rubric])
         return helpers if revision == RiskReplayInputs.revision(@helper)
 
         raise ArgumentError, 'The installed helper changed while the replay copied it; run the replay again'
@@ -66,20 +80,26 @@ module Shaka
 
       def use(helpers, revision)
         @helpers = helpers
-        @comparison[:tools] = RiskReplayInputs.tools(revision, @host, (helpers if rubric_comparison?))
+        @comparison[:tools] = RiskReplayInputs.tools(revision, @host, helpers, directory: @directory)
         yield
       end
 
-      # The arm's helper rates the case; the installed helper still reads usage, so both arms are priced alike.
+      # Restoring a stale directory presents the same ID. The shared ledger refuses its second reservation.
+      def reserve_call(row, arm) = @state.reserve(@budget, row.fetch('id'), arm.to_s, @repeat)
+
       def execute(row, arm, root, snapshot)
+        raise IOError, 'Reviewer CLI version changed' if cli_changed?
+
         @launcher = @helpers.fetch(arm)
-        super
+        @current_row = row
+        # super returns usage after settlement, even for the call that exposed a different route.
+        RiskReplayRecords.add_route(@routes ||= {}, @options.fetch(arm).fetch(:model), super)
       end
 
-      # Both arms of a rubric comparison run their copies on the Ruby running this replay.
-      def capture_environment(root, temporary)
-        rubric_comparison? ? super.merge(RiskReplayInputs::RUBY) : super
-      end
+      def cli_changed? = RiskReplayInputs.version(reviewer_cli, @directory) != @comparison.dig(:tools, 'cli')
+      def reviewer_cli = @codex_executable || RiskReplayInputs::CLIS.fetch(@host)
+
+      def capture_environment(root, temporary) = super.merge(RiskReplayInputs::RUBY)
 
       # Checked before any sign-in or spend, and recorded, so the scorer applies the same policy the arms ran under.
       def same_policy!
@@ -100,23 +120,33 @@ module Shaka
       # Repeats measure whether one setting rates the same change the same way twice. Shifting the index
       # alternates which arm goes first on each repeat, as the reviewer replay alternates it by case.
       def replay_pair(row, index)
+        index = @options[:positions].fetch(row.fetch('id')) if @options[:positions]
         @comparison.fetch(:repeats).times do |repeat|
           @repeat = repeat
           super(row, index + repeat)
         end
       end
 
-      def completed?(result, row) = super && self.class.rated?(result)
+      def completed?(result, row) = !result['cli_changed'] && super && self.class.rated?(result)
 
       def reviewer_values = {}
 
+      def capture_record(*)
+        record, status = super
+        record['result']['cli_changed'] = true if cli_changed?
+        success = status.success? && completed?(record.fetch('result'), @current_row)
+        [record.merge('success' => !!success), status]
+      end
+
+      def write_record(id, bytes) = @state.write_record(id, bytes)
+
       def save_run(id, case_id, arm, record)
-        super(id, case_id, arm, record.merge('comparison' => @comparison, 'repeat' => @repeat))
+        @state.save(id, super(id, case_id, arm, record.merge('comparison' => @comparison, 'repeat' => @repeat)))
       end
 
       # The packet is reconstructed from the PR description, without later review results.
       def review_arguments(row, arm, root, snapshot)
-        packet = File.join(File.dirname(root), "#{row.fetch('id')}.packet.json")
+        packet = File.join(File.dirname(root), 'checkpoint.packet.json')
         File.binwrite(packet, @packets.fetch(row.fetch('id')))
         chosen = @options.fetch(arm)
         arguments = ['post-implementation', 'run', '--root', root, '--base', row.fetch('base'),

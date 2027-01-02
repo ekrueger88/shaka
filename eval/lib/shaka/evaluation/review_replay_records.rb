@@ -75,12 +75,17 @@ module Shaka
       def save_run(id, case_id, arm, record)
         metadata = { 'case' => case_id, 'arm' => arm, 'selection' => @options.fetch(arm) }
         bytes = "#{JSON.pretty_generate(record.merge(metadata))}\n"
+        digest = "sha256:#{Digest::SHA256.hexdigest(bytes)}"
+        write_record(id, bytes)
+        puts "#{case_id} #{arm} record #{id}"
+        digest
+      end
+
+      def write_record(id, bytes)
         File.open(File.join(@directory, "#{id}.json"), 'wx', 0o600) do |file|
           file.write(bytes)
           file.fsync
         end
-        puts "#{case_id} #{arm} record #{id}"
-        "sha256:#{Digest::SHA256.hexdigest(bytes)}"
       end
     end
   end

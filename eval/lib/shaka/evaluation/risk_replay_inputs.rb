@@ -5,11 +5,96 @@ require 'fileutils'
 require 'open3'
 require 'rbconfig'
 require_relative '../../../../skills/shaka/lib/shaka/configuration'
+require_relative '../../../../skills/shaka/lib/shaka/local_review/process'
 require_relative '../../../../skills/shaka/lib/shaka/post_implementation/risk'
 require_relative 'review_replay_fixture'
+require_relative 'review_replay_login'
 
 module Shaka
   module Evaluation
+    # Both commands use the same bank and verify the digest of the full case file.
+    module RiskReplayBank
+      module_function
+
+      def rows(options)
+        bytes = File.binread(bank_path(options[:bank]))
+        options[:case_file] = Digest::SHA256.hexdigest(bytes)
+        rows = bytes.each_line.map { |line| JSON.parse(line) }
+        options[:positions] = rows.map { |row| row.fetch('id') }.each_with_index.to_h
+        select_rows(rows, options[:case])
+      end
+
+      def select_rows(rows, id)
+        validate(rows)
+        raise ArgumentError, 'Duplicate risk case' unless rows.uniq { |row| row.fetch('id') }.size == rows.size
+
+        rows.select! { |row| row.fetch('id') == id } if id
+        raise ArgumentError, 'Unknown replay case' if rows.empty?
+
+        rows
+      end
+
+      def validate(rows)
+        rows.each do |row|
+          raise ArgumentError, 'Invalid case ID' unless /\A[a-zA-Z0-9_-]+\z/.match?(row.fetch('id'))
+
+          validate_ratings(row)
+          commits = row.fetch_values('base', 'head')
+          raise ArgumentError, 'Invalid case commits' unless commits.all?(ReviewReplayFixture::SHA)
+        end
+      end
+
+      def check_commits(source, row)
+        base, head = row.fetch_values('base', 'head')
+        git = [ReviewReplayFixture::GIT_ENVIRONMENT, 'git', *ReviewReplayFixture::GIT_CONFIG, '-C', source]
+        # Git ancestry checks peel annotated tags, but the fixture needs the literal commit IDs.
+        types, ok = Open3.capture2e(*git, 'cat-file', '--batch-check=%(objecttype)', stdin_data: "#{base}\n#{head}\n")
+        if ok.success? && types.lines(chomp: true) == %w[commit commit]
+          ancestor, status = Open3.capture2e(*git, 'merge-base', base, head)
+          return if status.success? && ancestor.strip == base
+        end
+
+        raise ArgumentError, "Missing or unrelated commits for #{row.fetch('id')}"
+      end
+
+      # Use the staged helper's packet contract and the checkpoint runner's content and packet byte limits.
+      # Pass only the captured bytes through stdin, never a case-supplied path or executable argument.
+      def check_packets(helper, packets)
+        parser = File.join(RiskReplayInputs.skill(helper), 'lib/shaka/post_implementation/packet')
+        check = 'packet = Shaka::PostImplementationPacket.build(JSON.parse(STDIN.read)); ' \
+                'exit(JSON.generate(packet).bytesize <= 100_000)'
+        command = [RbConfig.ruby, '-EUTF-8', '-rjson', "-r#{parser}", '-e', check]
+        packets.each do |id, bytes|
+          next if bytes.bytesize <= 1_000_000 && Open3.capture2e(*command, stdin_data: bytes).last.success?
+
+          raise ArgumentError, "Invalid checkpoint packet for #{id}"
+        end
+      end
+
+      def validate_ratings(row)
+        unless row['reference'].nil? || PostImplementationRisk::LEVELS.include?(row['reference'])
+          raise ArgumentError, "Invalid reference for #{row.fetch('id')}"
+        end
+        return if row['published'].nil? || PostImplementationReport::RISK.include?(row['published'])
+
+        raise ArgumentError, "Invalid published rating for #{row.fetch('id')}"
+      end
+
+      def bank_path(bank)
+        raise ArgumentError, 'Unknown risk replay bank' if bank && !bank.match?(/\Av\d+\z/)
+
+        path(bank ? "#{bank}.jsonl" : File.basename(RiskReplay::CASE_FILE))
+      end
+
+      def path(name)
+        root = File.realpath(RiskReplay::CASES)
+        file = File.realpath(name, root)
+        return file if file.start_with?("#{root}/") && File.file?(file)
+
+        raise ArgumentError, 'File outside the risk replay bank'
+      end
+    end
+
     # The inputs a risk replay reads outside its fixtures: each arm's committed policy and the tools that rated.
     module RiskReplayInputs
       CLIS = { 'claude-code' => 'claude', 'codex' => 'codex' }.freeze
@@ -41,10 +126,9 @@ module Shaka
 
       # The installed helper supplies the report parser and the provider CLI runs the model, so a record names
       # the helper's revision, as read before any copy was made, and the CLI; UNKNOWN when one cannot be read.
-      # A rubric comparison also names the rubric in each arm's copy. Other comparisons launch the installed
-      # helper for every call, where a digest read once could not say what a later call read.
-      def tools(revision, host, staged = nil)
-        tools = { 'helper' => revision, 'cli' => version(CLIS.fetch(host)) }
+      # Both arms identify the rubric in their private snapshot.
+      def tools(revision, host, staged = nil, directory: nil)
+        tools = { 'helper' => revision, 'cli' => version(CLIS.fetch(host), directory) }
         staged ? tools.merge('rubrics' => staged.transform_values { |helper| rubric_digest(helper) }) : tools
       end
 
@@ -61,6 +145,8 @@ module Shaka
       def stage(helper, directory, rubric)
         baseline = copy(helper, skill(helper), File.join(directory, 'baseline'))
         plain!(skill(baseline))
+        return runnable!(baseline:, candidate: baseline) unless rubric
+
         new_wording!(File.join(skill(baseline), RUBRIC), rubric)
         candidate = copy(helper, skill(baseline), File.join(directory, 'candidate'))
         File.binwrite(File.join(skill(candidate), RUBRIC), rubric)
@@ -71,7 +157,7 @@ module Shaka
       # such as one on a noexec volume, would otherwise fail each call only after its budget was reserved, which
       # blocks the shared budget until someone reconciles it.
       def runnable!(helpers)
-        blocked = helpers.values.reject { |helper| starts?(helper) }
+        blocked = helpers.values.uniq.reject { |helper| starts?(helper) }
         return helpers if blocked.empty?
 
         raise ArgumentError, "The copied helper cannot run from the state directory: #{blocked.first}"
@@ -125,17 +211,25 @@ module Shaka
         revision, ok = capture('git', '-C', root, 'rev-parse', 'HEAD')
         return 'UNKNOWN' unless ok
 
-        changes, = capture('git', '-C', root, 'status', '--porcelain')
+        changes, ok = capture('git', '-C', root, 'status', '--porcelain')
+        return 'UNKNOWN' unless ok
+
         changes.empty? ? revision : "#{revision}+modified"
       end
 
-      def version(cli)
-        output, ok = capture(cli, '--version')
-        ok ? output.lines.first.to_s.strip : 'UNKNOWN'
+      def version(cli, directory)
+        cli = ReviewReplaySandbox.codex(ENV.fetch('PATH')) if cli == 'codex'
+        output, _, status = Dir.mktmpdir('shaka-review-neutral-', directory) do |dir|
+          env = ReviewReplayFixture::GIT_ENVIRONMENT.merge(ReviewReplayLogin::CREDENTIALS)
+          LocalReviewProcess.capture([cli, '--version'], stdin_data: nil, chdir: dir, timeout: 5, env:)
+        end
+        status&.success? && output.valid_encoding? && !output.strip.empty? ? output.strip.lines.first.strip : 'UNKNOWN'
+      rescue IOError, SystemCallError, LocalReviewProcess::CleanupError
+        'UNKNOWN'
       end
 
       def capture(*command)
-        output, status = Open3.capture2e(ReviewReplayFixture::GIT_ENVIRONMENT, *command)
+        output, _error, status = Open3.capture3(ReviewReplayFixture::GIT_ENVIRONMENT, *command)
         [output.strip, status.success?]
       rescue SystemCallError
         ['', false]

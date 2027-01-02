@@ -23,15 +23,27 @@ module Shaka
         arms = plan.fetch('arms').keys.to_h do |arm|
           [arm, arm_score(by_arm.fetch(arm, []), cases, paths, settings.fetch(arm), plan)]
         end
-        arms.merge('moves' => RiskReplayMoves.moves(arms, plan))
+
+        arms.merge('moves' => RiskReplayMoves.moves(arms, plan), 'complete' => complete?(records, plan),
+                   'routed_models' => RiskReplayRecords.routed_models(records, plan))
       end
+
+      def complete?(records, plan)
+        expected = plan.fetch('cases').size * plan.fetch('arms').size * plan.fetch('repeats')
+        RiskReplayRecords.completed(records).size == expected
+      end
+
+      def resolved_results(runs) = runs.reject { |run| run['unresolved'] }
+      def repeat_count(runs) = runs.map { |run| run.fetch('repeat') }.uniq.size
 
       # rating_counts tallies what the reviewer said; level_counts tallies what merge would read, after the risk
       # areas raise a rating and an unready checkpoint counts as unknown. Each has its shares of the arm's rated
       # repeats, since a stopped arm rates fewer than the other.
       def arm_score(runs, cases, paths, settings, plan)
         planned = planned_cases(runs, cases, paths, settings, plan)
-        { 'runs' => runs.size, 'failed' => runs.count { |run| rating(run).nil? },
+        resolved = resolved_results(runs)
+        { 'runs' => resolved.size, 'failed' => resolved.count { |run| rating(run).nil? },
+          'unresolved' => runs.size - resolved.size,
           'unattempted' => planned.values.sum { |entry| entry.fetch('unattempted') }, **costs(runs),
           'configured_max_risk' => settings.fetch('max_risk'), **counts(planned.values), 'cases' => planned }
       end
@@ -60,8 +72,9 @@ module Shaka
 
       def attempt_counts(attempts, repeats)
         rated = attempts.select { |run| rating(run) }
-        [rated, { 'attempted' => attempts.size, 'unattempted' => [repeats - attempts.size, 0].max,
-                  'rated' => rated.size }]
+        recorded = resolved_results(attempts)
+        [rated, { 'attempted' => repeat_count(recorded), 'unattempted' => repeats - repeat_count(attempts),
+                  'unresolved' => attempts.size - recorded.size, 'rated' => rated.size }]
       end
 
       # Agreement needs at least two ratings. Merge reads a rating only from a ready checkpoint, so the gate
@@ -129,10 +142,7 @@ module Shaka
         values.all?(Numeric) ? values.sum : 'UNKNOWN'
       end
 
-      def rating(run)
-        result = run['result'] || {}
-        result.dig('risk', 'rating') if result['status'] == 'completed' && RiskReplay.rated?(result)
-      end
+      def rating(run) = RiskReplayRecords.rating(run)
     end
   end
 end
